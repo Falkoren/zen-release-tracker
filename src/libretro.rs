@@ -537,6 +537,9 @@ mod tests {
             error: None,
             custom_name: None,
             category: category.map(String::from),
+            favorite: false,
+            trashed: false,
+            gone: 0,
         }
     }
 

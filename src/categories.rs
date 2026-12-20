@@ -8,6 +8,7 @@ pub const MAX_CATEGORIES: usize = 50;
 
 /// One line, single spaces, at most MAX_CATEGORY_LEN characters. Empty = no category.
 pub fn clean_category(s: &str) -> String {
+    let s: String = s.chars().filter(|c| !c.is_control()).collect(); // control characters are reserved for the special tabs
     let joined = s.split_whitespace().collect::<Vec<_>>().join(" ");
     joined.chars().take(MAX_CATEGORY_LEN).collect::<String>().trim().to_string()
 }
@@ -98,6 +99,15 @@ pub fn system_brand(name: &str) -> Option<Brand> {
     }
 }
 
+/// The special tabs, which are not categories: the starred projects and the Trash. Their names start
+/// with a control character, which `clean_category` removes from anything a user types.
+pub const FAV_FILTER: &str = "\u{1}favorites";
+pub const TRASH_FILTER: &str = "\u{1}trash";
+
+pub fn is_special_filter(f: &str) -> bool {
+    f == FAV_FILTER || f == TRASH_FILTER
+}
+
 /// Projects in a tab (`None` = all): the number shown in the small square on the tab.
 pub fn project_count(projects: &[Project], filter: Option<&str>) -> usize {
     projects.iter().filter(|p| in_category(p, filter)).count()
@@ -106,14 +116,19 @@ pub fn project_count(projects: &[Project], filter: Option<&str>) -> usize {
 /// Whether a project belongs to a tab. `None` is the "All" tab.
 pub fn in_category(p: &Project, filter: Option<&str>) -> bool {
     match filter {
-        None => true,
-        Some(f) => p.category.as_deref().is_some_and(|c| same_category(c, f)),
+        None => !p.trashed,
+        Some(TRASH_FILTER) => p.trashed,
+        Some(FAV_FILTER) => p.favorite && !p.trashed,
+        Some(f) => !p.trashed && p.category.as_deref().is_some_and(|c| same_category(c, f)),
     }
 }
 
 /// Projects of a tab (`None` = all) with a release that has not been marked as seen: the number on
 /// the tab's badge.
 pub fn update_count(projects: &[Project], filter: Option<&str>) -> usize {
+    if filter == Some(TRASH_FILTER) {
+        return 0; // what is in the Trash is not checked: no news to announce
+    }
     projects.iter().filter(|p| in_category(p, filter) && has_update(p)).count()
 }
 
@@ -163,6 +178,7 @@ pub fn assign_category(data: &mut Data, keys: &[String], typed: &str) -> Result<
 /// that was.
 pub fn remove_category(data: &mut Data, name: &str) -> usize {
     data.settings.categories.retain(|c| !same_category(c, name));
+    data.settings.category_styles.retain(|c| !same_category(&c.name, name));
     let mut moved = 0;
     for p in data.projects.iter_mut() {
         if p.category.as_deref().is_some_and(|c| same_category(c, name)) {
@@ -171,6 +187,330 @@ pub fn remove_category(data: &mut Data, name: &str) -> usize {
         }
     }
     moved
+}
+
+/// Rename a category: its projects, its place in the list and what was chosen for it follow. Only the
+/// capitals may change when the new name is the same as the old one. Returns the stored name.
+pub fn rename_category(data: &mut Data, old: &str, typed: &str) -> Result<String, String> {
+    let new = clean_category(typed);
+    if new.is_empty() {
+        return Err(t("A category needs a name.").to_string());
+    }
+    let known = all_categories(&data.settings.categories, &data.projects);
+    let Some(current) = known.iter().find(|k| same_category(k, old)).cloned() else {
+        return Err(t("That category does not exist any more.").to_string());
+    };
+    if known.iter().any(|k| same_category(k, &new) && !same_category(k, &current)) {
+        return Err(t("A category with that name already exists.").to_string());
+    }
+    data.settings.categories = known.into_iter().map(|k| if same_category(&k, &current) { new.clone() } else { k }).collect();
+    for p in data.projects.iter_mut() {
+        if p.category.as_deref().is_some_and(|c| same_category(c, &current)) {
+            p.category = Some(new.clone());
+        }
+    }
+    for st in data.settings.category_styles.iter_mut() {
+        if same_category(&st.name, &current) {
+            st.name = new.clone();
+        }
+    }
+    Ok(new)
+}
+
+/// Move a category `delta` places in the tab order (negative = to the left). `false` when it is
+/// already at that end or unknown.
+pub fn move_category(data: &mut Data, name: &str, delta: i32) -> bool {
+    let list = all_categories(&data.settings.categories, &data.projects);
+    let Some(at) = list.iter().position(|c| same_category(c, name)) else { return false };
+    let to = at as i32 + delta;
+    if to < 0 || to >= list.len() as i32 {
+        return false;
+    }
+    move_category_to(data, name, to as usize)
+}
+
+/// Put a category at place `to` (0 = the first tab after the special ones). `false` when it is
+/// unknown or already there.
+pub fn move_category_to(data: &mut Data, name: &str, to: usize) -> bool {
+    let mut list = all_categories(&data.settings.categories, &data.projects);
+    let Some(at) = list.iter().position(|c| same_category(c, name)) else { return false };
+    let to = to.min(list.len() - 1);
+    if at == to {
+        return false;
+    }
+    let item = list.remove(at);
+    list.insert(to, item);
+    data.settings.categories = list;
+    true
+}
+
+/// Where a dragged tab lands: `over` is the category place under the mouse, `after` whether the mouse
+/// is on its right half, `from` the place the tab comes from. `None` when it would stay where it is.
+pub fn drop_place(from: usize, over: usize, after: bool, count: usize) -> Option<usize> {
+    let gap = (over + after as usize).min(count); // the gap the tab is dropped in, 0..=count
+    let to = if from < gap { gap - 1 } else { gap };
+    (to != from).then_some(to)
+}
+
+/// Compare names the way a person does: case ignored, numbers by value ("PS2" before "PS10").
+fn natural_cmp(a: &str, b: &str) -> Ordering {
+    fn chunks(s: &str) -> Vec<(bool, String)> {
+        let mut out: Vec<(bool, String)> = Vec::new();
+        for ch in s.to_lowercase().chars() {
+            let digit = ch.is_ascii_digit();
+            match out.last_mut() {
+                Some((d, run)) if *d == digit => run.push(ch),
+                _ => out.push((digit, ch.to_string())),
+            }
+        }
+        out
+    }
+    let (ca, cb) = (chunks(a), chunks(b));
+    for (x, y) in ca.iter().zip(cb.iter()) {
+        let o = if x.0 && y.0 {
+            let (nx, ny) = (x.1.trim_start_matches('0'), y.1.trim_start_matches('0'));
+            nx.len().cmp(&ny.len()).then_with(|| nx.cmp(ny))
+        } else {
+            x.1.cmp(&y.1)
+        };
+        if o != Ordering::Equal {
+            return o;
+        }
+    }
+    ca.len().cmp(&cb.len())
+}
+
+/// Put the categories (tabs) in A-Z order. `false` when they already were.
+pub fn sort_categories(data: &mut Data) -> bool {
+    let mut list = all_categories(&data.settings.categories, &data.projects);
+    let before = list.clone();
+    list.sort_by(|a, b| natural_cmp(a, b));
+    let changed = list != before;
+    data.settings.categories = list;
+    changed
+}
+
+// ---------------------------------------------------------------------------
+// Colour, icon and platform chosen for a category
+// ---------------------------------------------------------------------------
+pub fn style_of<'a>(s: &'a Settings, name: &str) -> Option<&'a CategoryStyle> {
+    s.category_styles.iter().find(|c| same_category(&c.name, name))
+}
+
+fn change_style(data: &mut Data, name: &str, apply: impl FnOnce(&mut CategoryStyle)) {
+    let known = all_categories(&data.settings.categories, &data.projects);
+    let Some(stored) = known.iter().find(|k| same_category(k, name)).cloned() else { return };
+    let styles = &mut data.settings.category_styles;
+    let at = match styles.iter().position(|c| same_category(&c.name, &stored)) {
+        Some(i) => i,
+        None => {
+            styles.push(CategoryStyle { name: stored, ..Default::default() });
+            styles.len() - 1
+        }
+    };
+    apply(&mut styles[at]);
+    if styles[at] == (CategoryStyle { name: styles[at].name.clone(), ..Default::default() }) {
+        styles.remove(at); // nothing chosen any more: nothing to keep
+    }
+}
+
+pub fn set_category_color(data: &mut Data, name: &str, color: Option<u32>) {
+    change_style(data, name, |s| s.color = color.map(|c| c & 0xFF_FFFF));
+}
+
+/// `None` = automatic; otherwise "none", "badge", "file" or the key of a drawn icon.
+pub fn set_category_icon(data: &mut Data, name: &str, icon: Option<&str>) {
+    change_style(data, name, |s| s.icon = icon.map(String::from));
+}
+
+/// The system covers are looked up for; blank = taken from the name as before.
+pub fn set_category_system(data: &mut Data, name: &str, system: &str) {
+    let sys = clean_category(system);
+    change_style(data, name, |s| s.system = if sys.is_empty() { None } else { Some(sys) });
+}
+
+/// A rounded square with a short plain-text label: what a tab shows by default for a system.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Badge {
+    pub label: String,
+    pub bg: Rgb,
+    pub fg: Rgb,
+}
+
+fn rgb_hex(v: u32) -> Rgb {
+    Rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
+}
+
+/// Black or white, whichever reads better on `bg`.
+pub fn contrast_on(bg: Rgb) -> Rgb {
+    let lum = 0.299 * bg.0 as f32 + 0.587 * bg.1 as f32 + 0.114 * bg.2 as f32;
+    if lum > 150.0 { Rgb(0x14, 0x16, 0x1F) } else { Rgb(0xFF, 0xFF, 0xFF) }
+}
+
+/// The badge of a category named after a system: its short name on a colour that recalls the machine
+/// (dark for the black ones, white for the white ones, purple for the purple ones ...). Plain text in
+/// the app's own font, no logo or emblem. `None` for any other name.
+pub fn system_badge(name: &str) -> Option<Badge> {
+    let n: String = name.chars().filter(|c| !c.is_whitespace() && *c != '-').collect::<String>().to_uppercase();
+    // (names, label, background, text)
+    const TABLE: &[(&[&str], &str, u32, u32)] = &[
+        (&["PS1", "PSX", "PLAYSTATION"], "PS1", 0xB8BBC4, 0x1B1D24),
+        (&["PS2"], "PS2", 0x0B0B10, 0xFFFFFF),
+        (&["PS3"], "PS3", 0x15151B, 0xFFFFFF),
+        (&["PS4"], "PS4", 0x0E1018, 0xFFFFFF),
+        (&["PS5"], "PS5", 0xF2F3F7, 0x14161F),
+        (&["PSP"], "PSP", 0x101016, 0xFFFFFF),
+        (&["VITA", "PSVITA"], "VITA", 0x101016, 0x7FB2FF),
+        (&["XBOX"], "XBOX", 0x0B0B0B, 0x3DDC4A),
+        (&["X360", "XB360", "XBOX360"], "X360", 0xE9EBEE, 0x2E9E36),
+        (&["XONE", "XBOXONE"], "XONE", 0x0B0B0B, 0x3DDC4A),
+        (&["XSX", "XBOXSERIESX"], "XSX", 0x0B0B0B, 0x3DDC4A),
+        (&["NES"], "NES", 0xC9C4B8, 0xB3202E),
+        (&["SNES"], "SNES", 0xB9BCC4, 0x4C3F8F),
+        (&["N64"], "N64", 0x4A4D55, 0xFFFFFF),
+        (&["GC", "GCN", "GAMECUBE"], "GC", 0x6A4FC2, 0xFFFFFF),
+        (&["WII"], "WII", 0xF2F3F5, 0x1AA6D8),
+        (&["WIIU"], "WIIU", 0x12A4E8, 0xFFFFFF),
+        (&["NS", "SWITCH"], "NS", 0xE60012, 0xFFFFFF),
+        (&["NS2", "SWITCH2"], "NS2", 0x1C1C22, 0xE60012),
+        (&["DS", "NDS"], "DS", 0xC0C4CB, 0x22252C),
+        (&["3DS"], "3DS", 0xD4202B, 0xFFFFFF),
+        (&["GB"], "GB", 0xC5C7A9, 0x39492A),
+        (&["GBC"], "GBC", 0x7B4FD0, 0xFFFFFF),
+        (&["GBA"], "GBA", 0x5B3FA8, 0xFFFFFF),
+        (&["SEGA"], "SEGA", 0x0B4EC2, 0xFFFFFF),
+        (&["SATURN"], "SAT", 0x8A8D96, 0xFFFFFF),
+        (&["DC", "DREAMCAST"], "DC", 0xF4F4F6, 0xF27A1A),
+        (&["GENESIS", "MEGADRIVE", "MD"], "MD", 0x101010, 0xFFFFFF),
+        (&["MASTERSYSTEM", "SMS"], "SMS", 0x1A1A1A, 0xE03030),
+        (&["GAMEGEAR", "GG"], "GG", 0x1A1A1A, 0x6FD0FF),
+        (&["SEGACD"], "SCD", 0x101010, 0xFFFFFF),
+        (&["NAOMI"], "NAO", 0x1E1E26, 0x1FAEFF),
+        (&["ARCADE", "MAME"], "ARC", 0x20123A, 0xFF9F1C),
+        (&["NEOGEO"], "NEO", 0x101010, 0xE8C060),
+        (&["CPS1", "CPS2", "CPS3"], "CPS", 0x20123A, 0xFF9F1C),
+        (&["ATOMISWAVE"], "ATW", 0x20123A, 0xFF9F1C),
+        (&["IOS", "IPADOS", "TVOS"], "iOS", 0xE9EAEE, 0x1A1A1F),
+        (&["MACOS", "MAC", "APPLE"], "MAC", 0xCFD2DA, 0x1A1A1F),
+        (&["ANDROID"], "AND", 0xA4D65E, 0x10210A),
+        // no console of its own: colours invented for this app
+        (&["DOS", "MSDOS"], "DOS", 0x050505, 0x4DFF4D),
+        (&["WINDOWS", "WIN", "WIN32"], "WIN", 0x0F6CBD, 0xFFFFFF),
+        (&["LINUX"], "LNX", 0xF2C811, 0x111111),
+        (&["PC", "STEAM"], "PC", 0x1B2838, 0xFFFFFF),
+        (&["AMIGA"], "AMI", 0x2B2D6B, 0xFF8A3D),
+        (&["COMMODORE", "C64"], "C64", 0xD9C9A3, 0x3D2B1F),
+        (&["ATARI"], "ATA", 0x2A2A2A, 0xE65A28),
+        (&["ZXSPECTRUM", "SPECTRUM", "ZX"], "ZX", 0x101010, 0xFF5050),
+        (&["MULTI", "MULTIPLATFORM", "CROSSPLATFORM", "MIXED"], "MULTI", 0x2A1445, 0x7CF5E0),
+    ];
+    if let Some(num) = n.strip_prefix("MODEL").filter(|r| !r.is_empty() && r.chars().all(|c| c.is_ascii_digit())) {
+        return Some(Badge { label: format!("M{}", num), bg: rgb_hex(0x1E1E26), fg: rgb_hex(0x1FAEFF) });
+    }
+    let key = if n.starts_with("PLAYSTATION") && n.len() > "PLAYSTATION".len() { n.replace("PLAYSTATION", "PS") } else { n };
+    TABLE.iter().find(|(names, ..)| names.contains(&key.as_str())).map(|&(_, label, bg, fg)| Badge { label: label.to_string(), bg: rgb_hex(bg), fg: rgb_hex(fg) })
+}
+
+/// The icon a tab shows: what the user chose, else the badge of a system's name.
+pub fn tab_icon(settings: &Settings, name: &str) -> TabIcon {
+    let style = style_of(settings, name);
+    let custom = style.and_then(|s| s.color).map(rgb_hex);
+    let badge = |b: Badge| {
+        let bg = custom.unwrap_or(b.bg);
+        TabIcon::Badge(Badge { fg: if custom.is_some() { contrast_on(bg) } else { b.fg }, bg, label: b.label })
+    };
+    match style.and_then(|s| s.icon.as_deref()) {
+        Some("none") => TabIcon::None,
+        Some("file") => TabIcon::File,
+        Some("badge") => {
+            let base = system_badge(name).map(|b| b.bg).unwrap_or(Rgb(0x2A, 0x2F, 0x45));
+            let bg = custom.unwrap_or(base);
+            TabIcon::Badge(Badge { label: badge_initials(name), bg, fg: contrast_on(bg) })
+        }
+        Some(k) => IconKind::from_key(k).map_or(TabIcon::None, TabIcon::Kind),
+        None => system_badge(name).map_or(TabIcon::None, badge),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum TabIcon {
+    None,
+    /// One of the drawn pixel-art shapes (in the tab's colour).
+    Kind(IconKind),
+    /// A rounded square with a short label.
+    Badge(Badge),
+    /// A picture of the user's, kept in the `icons` folder.
+    File,
+}
+
+/// The first letters of a name for the badge: "PS2" -> "PS2", "Retro games" -> "RG", at most 3.
+pub fn badge_initials(name: &str) -> String {
+    let clean = clean_category(name);
+    if clean.chars().count() <= 3 && !clean.contains(' ') {
+        return clean.to_uppercase();
+    }
+    let words: Vec<&str> = clean.split(' ').filter(|w| !w.is_empty()).collect();
+    let s: String = if words.len() > 1 {
+        words.iter().filter_map(|w| w.chars().next()).take(3).collect()
+    } else {
+        clean.chars().take(3).collect()
+    };
+    s.to_uppercase()
+}
+
+// ---------------------------------------------------------------------------
+// Favorites and Trash
+// ---------------------------------------------------------------------------
+/// Star the projects, or take the star away when all of them have it. Returns the new state.
+pub fn toggle_favorite(data: &mut Data, keys: &[String]) -> bool {
+    let chosen = |p: &&mut Project| keys.contains(&project_key(p));
+    let all_on = data.projects.iter_mut().filter(chosen).all(|p| p.favorite);
+    for p in data.projects.iter_mut().filter(|p| keys.contains(&project_key(p))) {
+        p.favorite = !all_on;
+    }
+    !all_on
+}
+
+/// Put the projects in the Trash (kept, not checked) or bring them back. Returns how many changed.
+pub fn set_trashed(data: &mut Data, keys: &[String], trashed: bool) -> usize {
+    let mut n = 0;
+    for p in data.projects.iter_mut().filter(|p| keys.contains(&project_key(p))) {
+        if p.trashed != trashed {
+            p.trashed = trashed;
+            p.gone = 0;
+            n += 1;
+        }
+    }
+    n
+}
+
+/// Remove everything in the Trash for good. Returns how many projects that was.
+pub fn empty_trash(data: &mut Data) -> usize {
+    let before = data.projects.len();
+    data.projects.retain(|p| !p.trashed);
+    before - data.projects.len()
+}
+
+/// Checks in a row that must say "not found" before a project is offered for the Trash.
+pub const GONE_AFTER: u8 = 2;
+
+/// Keys of the projects whose repository looks gone: "not found" in the last checks, one after the other.
+pub fn gone_keys(projects: &[Project]) -> Vec<String> {
+    projects.iter().filter(|p| !p.trashed && p.gone >= GONE_AFTER).map(project_key).collect()
+}
+
+/// Which projects a check looks at and in which order (indexes): never those in the Trash; the
+/// starred first; then the ones checked longest ago. `only_favorites` leaves the others out.
+pub fn check_order(projects: &[Project], only_favorites: bool) -> Vec<usize> {
+    let mut idx: Vec<usize> = (0..projects.len()).filter(|&i| !projects[i].trashed && (!only_favorites || projects[i].favorite)).collect();
+    idx.sort_by(|&a, &b| (!projects[a].favorite, &projects[a].last_checked).cmp(&(!projects[b].favorite, &projects[b].last_checked)));
+    idx
+}
+
+/// The list with the starred projects first, the order inside each group unchanged.
+pub fn favorites_first(projects: &[Project], order: Vec<usize>) -> Vec<usize> {
+    let (fav, rest): (Vec<usize>, Vec<usize>) = order.into_iter().partition(|&i| projects[i].favorite);
+    fav.into_iter().chain(rest).collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -488,5 +828,169 @@ mod tests {
         assert_eq!(project_count(&projects, None), 3);
         assert_eq!(project_count(&projects, Some("GAMES")), 2);
         assert_eq!(project_count(&projects, Some("x")), 0);
+    }
+}
+
+#[cfg(test)]
+mod tests_v35 {
+    use super::*;
+    use serde_json::json;
+
+    fn p(repo: &str, cat: Option<&str>) -> Project {
+        let mut p = normalize_project(&json!({"owner": "o", "repo": repo})).unwrap();
+        p.category = cat.map(String::from);
+        p
+    }
+    fn data(cats: &[&str], projects: Vec<Project>) -> Data {
+        let mut d = Data::default();
+        d.settings.categories = cats.iter().map(|c| c.to_string()).collect();
+        d.projects = projects;
+        d
+    }
+
+    #[test]
+    fn special_tabs_and_the_trash() {
+        let mut a = p("a", Some("PS1"));
+        let mut b = p("b", Some("PS1"));
+        b.favorite = true;
+        a.trashed = true;
+        let ps = vec![a, b, p("c", None)];
+        assert_eq!(project_count(&ps, None), 2); // the Trash is not in "All"
+        assert_eq!(project_count(&ps, Some("ps1")), 1);
+        assert_eq!(project_count(&ps, Some(FAV_FILTER)), 1);
+        assert_eq!(project_count(&ps, Some(TRASH_FILTER)), 1);
+        assert_eq!(update_count(&ps, Some(TRASH_FILTER)), 0);
+        assert_eq!(clean_category("\u{1}favorites"), "favorites"); // a typed name can never be a special tab
+    }
+
+    #[test]
+    fn rename_keeps_projects_order_and_style() {
+        let mut d = data(&["A", "PS1", "C"], vec![p("x", Some("ps1")), p("y", Some("A"))]);
+        set_category_color(&mut d, "PS1", Some(0x112233));
+        assert_eq!(rename_category(&mut d, "ps1", "Sony 1").unwrap(), "Sony 1");
+        assert_eq!(d.settings.categories, ["A", "Sony 1", "C"]);
+        assert_eq!(d.projects[0].category.as_deref(), Some("Sony 1"));
+        assert_eq!(style_of(&d.settings, "sony 1").unwrap().color, Some(0x112233));
+        assert!(rename_category(&mut d, "Sony 1", "a").is_err()); // taken
+        assert!(rename_category(&mut d, "Sony 1", "  ").is_err());
+        assert_eq!(rename_category(&mut d, "Sony 1", "SONY 1").unwrap(), "SONY 1"); // only the capitals
+        assert!(rename_category(&mut d, "Nope", "X").is_err());
+    }
+
+    #[test]
+    fn tabs_sort_a_to_z_with_numbers_by_value() {
+        let mut d = data(&["XBOX", "PS10", "ps2", "AMIGA", "PS1", "3DS", "iOS"], vec![p("x", Some("Multi"))]);
+        assert!(sort_categories(&mut d));
+        assert_eq!(d.settings.categories, ["3DS", "AMIGA", "iOS", "Multi", "PS1", "ps2", "PS10", "XBOX"]);
+        assert!(!sort_categories(&mut d)); // already in order
+    }
+
+    #[test]
+    fn dropping_a_tab() {
+        let mut d = data(&["A", "B", "C", "D"], vec![]);
+        assert_eq!(drop_place(0, 2, true, 4), Some(2)); // A dropped after C: B C A D
+        assert_eq!(drop_place(3, 0, false, 4), Some(0)); // D before A
+        assert_eq!(drop_place(1, 1, true, 4), None); // on itself
+        assert_eq!(drop_place(1, 2, false, 4), None); // right where it is
+        assert_eq!(drop_place(2, 99, true, 4), Some(3)); // past the end
+        assert!(move_category_to(&mut d, "A", 2));
+        assert_eq!(d.settings.categories, ["B", "C", "A", "D"]);
+        assert!(!move_category_to(&mut d, "A", 2));
+        assert!(!move_category_to(&mut d, "Nope", 0));
+    }
+
+    #[test]
+    fn categories_move_and_stop_at_the_ends() {
+        let mut d = data(&["A", "B", "C"], vec![p("x", Some("D"))]); // D is only used by a project
+        assert!(move_category(&mut d, "C", -1));
+        assert_eq!(d.settings.categories, ["A", "C", "B", "D"]);
+        assert!(!move_category(&mut d, "A", -1));
+        assert!(move_category(&mut d, "D", -3));
+        assert_eq!(d.settings.categories, ["D", "A", "C", "B"]);
+        assert!(!move_category(&mut d, "B", 1));
+    }
+
+    #[test]
+    fn styles_are_kept_only_while_something_is_chosen() {
+        let mut d = data(&["PS1"], vec![]);
+        set_category_icon(&mut d, "ps1", Some("pad"));
+        set_category_system(&mut d, "PS1", " Saturn ");
+        assert_eq!(style_of(&d.settings, "PS1").unwrap().system.as_deref(), Some("Saturn"));
+        assert_eq!(tab_icon(&d.settings, "PS1"), TabIcon::Kind(IconKind::Pad));
+        set_category_icon(&mut d, "PS1", None);
+        assert!(matches!(tab_icon(&d.settings, "PS1"), TabIcon::Badge(b) if b.label == "PS1")); // automatic again
+        set_category_system(&mut d, "PS1", "");
+        assert!(d.settings.category_styles.is_empty());
+        set_category_color(&mut d, "Unknown", Some(1)); // not a category: nothing stored
+        assert!(d.settings.category_styles.is_empty());
+        remove_category(&mut d, "PS1");
+    }
+
+    #[test]
+    fn system_badges_recall_the_machine_without_a_logo() {
+        let ps2 = system_badge("ps2").unwrap();
+        assert_eq!((ps2.label.as_str(), ps2.bg, ps2.fg), ("PS2", Rgb(0x0B, 0x0B, 0x10), Rgb(255, 255, 255)));
+        assert_eq!(system_badge("PS5").unwrap().bg, Rgb(0xF2, 0xF3, 0xF7)); // the white one
+        assert_eq!(system_badge("GBA").unwrap().bg, system_badge("gba").unwrap().bg);
+        assert_eq!(system_badge("PlayStation 3").unwrap().label, "PS3");
+        assert_eq!(system_badge("Xbox").unwrap().fg, Rgb(0x3D, 0xDC, 0x4A));
+        assert!(system_badge("Amiga").is_some() && system_badge("DOS").is_some() && system_badge("Windows").is_some());
+        assert!(system_badge("Tools").is_none());
+        // the systems of a real list
+        for n in ["PS5", "XBOX", "X360", "PS4", "NS2", "iOS", "PS3", "PS2", "PS1", "WiiU", "3DS", "NS", "N64", "ARCADE", "MODEL3", "SNES", "GC", "DOS", "ANDROID", "XBOX SERIES X", "AMIGA"] {
+            assert!(system_badge(n).is_some(), "{}", n);
+        }
+        assert_eq!(system_badge("MODEL3").unwrap().label, "M3");
+        assert_eq!(system_badge("XBOX SERIES X").unwrap().label, "XSX");
+        assert_eq!(system_badge("Multi").unwrap().label, "MULTI"); // one project for several systems
+        // the user's colour wins, with a readable text
+        let mut s = Settings::default();
+        s.category_styles.push(CategoryStyle { name: "PS2".into(), color: Some(0xFFFF00), ..Default::default() });
+        assert!(matches!(tab_icon(&s, "PS2"), TabIcon::Badge(b) if b.bg == Rgb(255, 255, 0) && b.fg == Rgb(0x14, 0x16, 0x1F)));
+    }
+
+    #[test]
+    fn badge_initials_of_names() {
+        assert_eq!(badge_initials("PS2"), "PS2");
+        assert_eq!(badge_initials("Retro games"), "RG");
+        assert_eq!(badge_initials("Handheld"), "HAN");
+        assert_eq!(badge_initials("Old school arcade stuff"), "OSA");
+    }
+
+    #[test]
+    fn favorites_trash_and_the_order_of_checks() {
+        let mut d = data(&[], vec![p("a", None), p("b", None), p("c", None)]);
+        d.projects[0].last_checked = "2026-12-01T10:00:00".into();
+        d.projects[1].last_checked = "2026-11-01T10:00:00".into();
+        let keys = vec![project_key(&d.projects[2])];
+        assert!(toggle_favorite(&mut d, &keys));
+        assert!(d.projects[2].favorite);
+        assert_eq!(check_order(&d.projects, false), [2, 1, 0]); // starred first, then the longest unchecked
+        assert_eq!(check_order(&d.projects, true), [2]);
+        assert_eq!(favorites_first(&d.projects, vec![0, 1, 2]), [2, 0, 1]);
+        assert!(!toggle_favorite(&mut d, &keys));
+        let kb = vec![project_key(&d.projects[1])];
+        assert_eq!(set_trashed(&mut d, &kb, true), 1);
+        assert_eq!(check_order(&d.projects, false), [2, 0]);
+        d.projects[0].gone = GONE_AFTER;
+        assert_eq!(gone_keys(&d.projects), [project_key(&d.projects[0])]);
+        assert_eq!(empty_trash(&mut d), 1);
+        assert_eq!(d.projects.len(), 2);
+    }
+
+    #[test]
+    fn project_flags_round_trip() {
+        let mut a = p("a", None);
+        a.favorite = true;
+        a.trashed = true;
+        a.gone = 3;
+        let back = normalize_project(&serde_json::to_value(&a).unwrap()).unwrap();
+        assert!(back.favorite && back.trashed && back.gone == 3);
+        let plain = serde_json::to_string(&p("b", None)).unwrap();
+        assert!(!plain.contains("favorite") && !plain.contains("trashed") && !plain.contains("gone"));
+        let d = parse_data("{\"settings\": {\"category_styles\": [{\"name\": \"PS1\", \"color\": 5, \"icon\": \"disc\"}, {\"name\": \"x\", \"icon\": \"bogus\"}, {\"name\": \"ps1\"}], \"favorites_first\": true}}").unwrap();
+        assert!(d.settings.favorites_first);
+        assert_eq!(d.settings.category_styles.len(), 2);
+        assert_eq!(d.settings.category_styles[1].icon, None);
     }
 }

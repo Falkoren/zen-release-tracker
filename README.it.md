@@ -16,13 +16,7 @@
 
 <br>
 
-<img src="docs/screenshot-grid.png" alt="KZ Release Tracker, visuale a griglia" width="860">
-<br><sub><b>Visuale a griglia</b></sub>
-
-<br>
-
-<img src="docs/screenshot-list.png" alt="KZ Release Tracker, visuale a elenco" width="860">
-<br><sub><b>Visuale a elenco</b> (quella classica)</sub>
+<img src="docs/screenshot.png" alt="KZ Release Tracker, tema Neon" width="860">
 
 </div>
 
@@ -51,6 +45,8 @@ Scarica `KZReleaseTracker.exe` dall'**[ultima release](https://github.com/kingpi
 - **Piccole immagini** (facoltative, spente di default): l'avatar del proprietario di ogni progetto accanto al nome, scaricato sul tuo PC quando lo attivi in *Impostazioni* e tenuto in una cartella `thumbs` accanto a `projects.json`. Nulla è incluso nell'app.
 - **Avviso nuova versione:** al massimo una volta al giorno, all'avvio, l'app controlla l'ultima release di questo repository e ti avvisa una volta se ne è uscita una più recente, offrendo di aprire la pagina di download. Non installa mai nulla da sola; si spegne in *Impostazioni*.
 - **Tieni una copia del README:** tasto destro > *Salva README e info release* crea una cartella col nome della tua lista (in `notes`, accanto a `projects.json`) con il `README.md` del progetto e un `RELEASE.txt` con l'ultima release e la pagina di download. Non viene scaricato altro.
+- **Preferiti e Cestino:** metti la stella ai progetti che ti stanno a cuore (tab dedicato, se vuoi in cima all'elenco, controllati per primi; con il tab Preferiti aperto il controllo riguarda solo loro). *Sposta nel Cestino* tiene il progetto nell'elenco senza controllarlo; quelli il cui repository sembra sparito si spostano lì in un colpo solo, dopo la tua conferma.
+- **Categorie a modo tuo:** rinomina, ordine, colore e un'icona per ogni tab: di base un piccolo riquadro con la sigla del sistema, oppure una forma disegnata, o un'immagine tua.
 - **Importa / Esporta** l'elenco in `.json` (unisci o sostituisci; il token non viene mai esportato).
 - Ordinamento per colonna, DPI per monitor, colonne ridimensionabili. Portatile: niente installer, niente voci nel registro. I dati sono in `projects.json` accanto all'exe (o in `%APPDATA%\KZReleaseTracker` se quella cartella è in sola lettura).
 
@@ -83,8 +79,6 @@ KZ Release Tracker è un fork e esiste grazie al lavoro di altri:
 - Categorie, tab e badge, nomi dal README, *Ordina per sistema*, ricerca, tema Neon, lingue e il resto li ha aggiunti **KingpinZero**.
 
 Costruita con [Rust](https://www.rust-lang.org), [serde](https://serde.rs), [serde_json](https://github.com/serde-rs/json) e [windows-sys](https://github.com/microsoft/windows-rs). Nomi e loghi di console, giochi e aziende appartengono ai rispettivi proprietari; l'app usa i loro nomi come etichette e i colori dei marchi per le tab.
-
-*Made in Italy, con amore, da un gamer per i gamer.*
 
 ## Licenza
 

@@ -14,11 +14,11 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "KingpinZero"
       VALUE "FileDescription", "KZ Release Tracker"
-      VALUE "FileVersion", "3.4.1"
+      VALUE "FileVersion", "3.5.0"
       VALUE "InternalName", "KZReleaseTracker"
       VALUE "OriginalFilename", "KZReleaseTracker.exe"
       VALUE "ProductName", "KZ Release Tracker"
-      VALUE "ProductVersion", "3.4.1"
+      VALUE "ProductVersion", "3.5.0"
       VALUE "LegalCopyright", "MIT License. (c) 2026 santosasarno-code; modifications (c) 2026 KingpinZero"
     END
   END

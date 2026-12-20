@@ -14,6 +14,7 @@ pub mod i18n;
 pub use i18n::{count, lang, set_lang, t, Lang, LANGS};
 mod categories;
 mod fx;
+mod icons;
 mod names;
 mod notes;
 mod search;
@@ -23,6 +24,7 @@ mod libretro;
 mod steamgriddb;
 pub use categories::*;
 pub use fx::*;
+pub use icons::*;
 pub use names::*;
 pub use notes::*;
 pub use search::*;
@@ -147,6 +149,19 @@ pub struct Project {
     /// The category (tab) the project is filed under; None = no category.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
+    /// Starred by the user: shown in the Favorites tab, checked first.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub favorite: bool,
+    /// In the Trash: kept in the list but not checked, and shown only in the Trash tab.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trashed: bool,
+    /// How many checks in a row said "not found" (the repository may be gone). 0 = fine.
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub gone: u8,
+}
+
+fn is_zero_u8(n: &u8) -> bool {
+    *n == 0
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -186,6 +201,27 @@ pub struct Settings {
     /// The user switched off the large cover shown when the mouse rests on a row.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub no_cover_popup: bool,
+    /// Starred projects come first in the list (and are checked first).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub favorites_first: bool,
+    /// Colour, icon and platform the user chose for some categories.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub category_styles: Vec<CategoryStyle>,
+}
+
+/// What the user chose for one category. Anything left as `None` is automatic.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct CategoryStyle {
+    pub name: String,
+    /// Tab colour, 0xRRGGBB.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<u32>,
+    /// "none", the key of a drawn icon ("disc" ...), "badge" (the initials) or "file" (a picture of the user's).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// The system the covers of this category are looked up for ("PS1", "Saturn" ...).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system: Option<String>,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -194,7 +230,7 @@ fn is_zero(n: &u32) -> bool {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { token: String::new(), check_on_launch: false, theme: String::new(), sort_col: String::new(), sort_asc: true, categories: Vec::new(), language: String::new(), thumbnails: false, steamgriddb_key: String::new(), grid_view: false, grid_size: 0, no_app_update_check: false, app_update_checked: String::new(), app_update_told: String::new(), no_cover_popup: false }
+        Settings { token: String::new(), check_on_launch: false, theme: String::new(), sort_col: String::new(), sort_asc: true, categories: Vec::new(), language: String::new(), thumbnails: false, steamgriddb_key: String::new(), grid_view: false, grid_size: 0, no_app_update_check: false, app_update_checked: String::new(), app_update_told: String::new(), no_cover_popup: false, favorites_first: false, category_styles: Vec::new() }
     }
 }
 
@@ -373,6 +409,11 @@ pub fn repo_label(p: &Project) -> String {
         Some(h) => format!("{}/{}/{}", host_label(h), p.owner, p.repo),
         None => format!("{}/{}", p.owner, p.repo),
     }
+}
+
+/// The name as the list shows it: a star in front of a favorite.
+pub fn list_name(p: &Project) -> String {
+    if p.favorite { format!("\u{2605} {}", display_name(p)) } else { display_name(p) }
 }
 
 pub fn display_name(p: &Project) -> String {
@@ -578,6 +619,9 @@ pub fn normalize_project(raw: &Value) -> Option<Project> {
         error: if error.is_empty() { None } else { Some(error) },
         custom_name: if custom.is_empty() { None } else { Some(custom) },
         category: if category.is_empty() { None } else { Some(category) },
+        favorite: o.get("favorite").is_some_and(truthy),
+        trashed: o.get("trashed").is_some_and(truthy),
+        gone: o.get("gone").and_then(|v| v.as_u64()).map_or(0, |n| n.min(99) as u8),
     };
     let base = project_base(&p);
     p.html_url = safe_url(o.get("html_url").and_then(|u| u.as_str()), &base, &repo_page(&p));
@@ -654,6 +698,25 @@ pub fn parse_data(text: &str) -> Option<Data> {
         data.settings.no_app_update_check = s.get("no_app_update_check").is_some_and(truthy);
         data.settings.app_update_checked = str_field(s.get("app_update_checked"), 10);
         data.settings.no_cover_popup = s.get("no_cover_popup").is_some_and(truthy);
+        data.settings.favorites_first = s.get("favorites_first").is_some_and(truthy);
+        if let Some(list) = s.get("category_styles").and_then(|v| v.as_array()) {
+            for item in list.iter().take(MAX_CATEGORIES) {
+                let Some(o) = item.as_object() else { continue };
+                let name = clean_category(&str_field(o.get("name"), 80));
+                if name.is_empty() || data.settings.category_styles.iter().any(|c| same_category(&c.name, &name)) {
+                    continue;
+                }
+                let icon = str_field(o.get("icon"), 20);
+                let ok_icon = matches!(icon.as_str(), "none" | "badge" | "file") || IconKind::from_key(&icon).is_some();
+                let system = clean_category(&str_field(o.get("system"), 40));
+                data.settings.category_styles.push(CategoryStyle {
+                    name,
+                    color: o.get("color").and_then(|v| v.as_u64()).filter(|&c| c <= 0xFF_FFFF).map(|c| c as u32),
+                    icon: if ok_icon { Some(icon) } else { None },
+                    system: if system.is_empty() { None } else { Some(system) },
+                });
+            }
+        }
         data.settings.app_update_told = str_field(s.get("app_update_told"), 40);
         data.settings.grid_size = s.get("grid_size").and_then(|v| v.as_u64()).map_or(0, |n| (n as u32).clamp(112, 256));
         data.settings.language = match s.get("language").and_then(|l| l.as_str()).and_then(i18n::Lang::from_code) {

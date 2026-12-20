@@ -21,6 +21,7 @@ const ID_THUMBS: i32 = 310;
 const ID_THUMBS_NOTE: i32 = 311;
 const ID_APPUPD: i32 = 314;
 const ID_POPUP: i32 = 315;
+const ID_FAVFIRST: i32 = 316;
 const ID_ABOUT: i32 = 304;
 const ID_SAVE: i32 = 305;
 const ID_CANCEL: i32 = 306;
@@ -132,13 +133,13 @@ pub fn show_settings(app: &App) {
     unsafe {
         let parent = app.hwnd.get();
         let st = Dlg { app, done: Cell::new(false), save: Cell::new(false), brush: Cell::new(null_mut()), field: Cell::new(null_mut()), value: RefCell::new(None) };
-        let dlg = make_dialog(app, parent, t("Settings"), 440, 492, &st);
+        let dlg = make_dialog(app, parent, t("Settings"), 440, 520, &st);
         if dlg.is_null() {
             return;
         }
-        let (token, launch, thumbs, sgdb, appupd, popup) = {
+        let (token, launch, thumbs, sgdb, appupd, popup, favfirst) = {
             let d = app.data.borrow();
-            (d.settings.token.clone(), d.settings.check_on_launch, d.settings.thumbnails, d.settings.steamgriddb_key.clone(), !d.settings.no_app_update_check, !d.settings.no_cover_popup)
+            (d.settings.token.clone(), d.settings.check_on_launch, d.settings.thumbnails, d.settings.steamgriddb_key.clone(), !d.settings.no_app_update_check, !d.settings.no_cover_popup, d.settings.favorites_first)
         };
         child(dlg, app, "STATIC", t("GitHub token (optional, used for github.com only)"), SS_LEFT, 0, 300, 14, 14, 412, 18);
         let edit = child(dlg, app, "EDIT", "", WS_TABSTOP | ES_AUTOHSCROLL as u32 | ES_PASSWORD as u32, 0, ID_TOKEN, 22, 40, 396, 18);
@@ -171,9 +172,11 @@ pub fn show_settings(app: &App) {
         SendMessageW(ab, BM_SETCHECK, if appupd { BST_CHECKED } else { BST_UNCHECKED } as usize, 0);
         let pb = child(dlg, app, "BUTTON", t("Show the large cover when the mouse rests on a project"), WS_TABSTOP | BS_AUTOCHECKBOX as u32, 0, ID_POPUP, 14, 414, 412, 22);
         SendMessageW(pb, BM_SETCHECK, if popup { BST_CHECKED } else { BST_UNCHECKED } as usize, 0);
-        child(dlg, app, "BUTTON", t("About"), WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_ABOUT, 14, 448, 84, 28);
-        child(dlg, app, "BUTTON", t("Save"), WS_TABSTOP | BS_DEFPUSHBUTTON as u32, 0, ID_SAVE, 426 - 84 - 8 - 84, 448, 84, 28);
-        child(dlg, app, "BUTTON", t("Cancel"), WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_CANCEL, 426 - 84, 448, 84, 28);
+        let ff = child(dlg, app, "BUTTON", t("Show favorites first in the list"), WS_TABSTOP | BS_AUTOCHECKBOX as u32, 0, ID_FAVFIRST, 14, 442, 412, 22);
+        SendMessageW(ff, BM_SETCHECK, if favfirst { BST_CHECKED } else { BST_UNCHECKED } as usize, 0);
+        child(dlg, app, "BUTTON", t("About"), WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_ABOUT, 14, 476, 84, 28);
+        child(dlg, app, "BUTTON", t("Save"), WS_TABSTOP | BS_DEFPUSHBUTTON as u32, 0, ID_SAVE, 426 - 84 - 8 - 84, 476, 84, 28);
+        child(dlg, app, "BUTTON", t("Cancel"), WS_TABSTOP | BS_PUSHBUTTON as u32, 0, ID_CANCEL, 426 - 84, 476, 84, 28);
         SetFocus(edit);
         run_modal_keep(parent, dlg, &st, app, edit);
         if st.save.get() {
@@ -386,6 +389,7 @@ unsafe extern "system" fn dlg_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                     let thumbs = SendMessageW(GetDlgItem(hwnd, ID_THUMBS), BM_GETCHECK, 0, 0) as u32 == BST_CHECKED;
                     let appupd = SendMessageW(GetDlgItem(hwnd, ID_APPUPD), BM_GETCHECK, 0, 0) as u32 == BST_CHECKED;
                     let popup = SendMessageW(GetDlgItem(hwnd, ID_POPUP), BM_GETCHECK, 0, 0) as u32 == BST_CHECKED;
+                    let favfirst = SendMessageW(GetDlgItem(hwnd, ID_FAVFIRST), BM_GETCHECK, 0, 0) as u32 == BST_CHECKED;
                     {
                         let mut d = app.data.borrow_mut();
                         d.settings.token = token.chars().take(200).collect();
@@ -397,11 +401,13 @@ unsafe extern "system" fn dlg_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                         }
                         d.settings.no_app_update_check = !appupd;
                         d.settings.no_cover_popup = !popup;
+                        d.settings.favorites_first = favfirst;
                     }
                     if !popup {
                         app.hide_cover();
                     }
                     app.persist();
+                    app.render();
                     app.thumbs_setting_changed();
                     app.set_status(t("Settings saved."));
                     st.save.set(true);

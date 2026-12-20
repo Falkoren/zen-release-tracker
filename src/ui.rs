@@ -62,6 +62,24 @@ const M_COPY: u32 = 208;
 const M_COVER: u32 = 209;
 const M_COVER_CLEAR: u32 = 210;
 const M_COVER_FIND: u32 = 211;
+const M_FAV: u32 = 213;
+const M_TRASH: u32 = 214;
+const M_RESTORE: u32 = 215;
+const M_TAB_RENAME: u32 = 234;
+const M_TAB_LEFT: u32 = 235;
+const M_TAB_RIGHT: u32 = 236;
+const M_TAB_COLOR: u32 = 237;
+const M_TAB_COLOR_AUTO: u32 = 238;
+const M_TAB_SYSTEM: u32 = 239;
+const M_TAB_ICON_AUTO: u32 = 5000;
+const M_TAB_ICON_NONE: u32 = 5001;
+const M_TAB_ICON_BADGE: u32 = 5002;
+const M_TAB_ICON_FILE: u32 = 5003;
+const M_TAB_ICON_KIND: u32 = 5010; // + index in ALL_ICONS
+const M_TAB_GONE: u32 = 240;
+const M_TAB_EMPTY: u32 = 241;
+const M_TAB_RESTORE_ALL: u32 = 242;
+const M_TAB_SORT: u32 = 243;
 const M_NOTES: u32 = 212;
 const M_COVER_PICK_BASE: u32 = 4000; // + index in the list of versions offered
 const M_CAT_NONE: u32 = 230;
@@ -215,7 +233,7 @@ pub struct Added {
 pub enum Job {
     Search { query: String, hits: Vec<SearchHit>, problems: Vec<String> },
     Added(Result<Added, String>),
-    Checked { results: Vec<(String, Option<Release>, Option<String>)>, rate: Option<i64> },
+    Checked { results: Vec<(String, Option<Release>, Option<String>)>, rate: Option<i64>, gone: Vec<String> },
     /// One picture arrived (project key, the picture).
     Thumb(String, Pixmap),
     /// The picture download is over.
@@ -285,6 +303,7 @@ pub struct App {
     neon: Cell<bool>,                    // the Neon theme (dark is also set then)
     fx_cache: RefCell<std::collections::HashMap<String, Pixmap>>, // shapes already computed
     thumbs: RefCell<std::collections::HashMap<String, Pixmap>>, // pictures by project key
+    tab_icons: RefCell<std::collections::HashMap<String, Option<Pixmap>>>, // pictures chosen for categories, by name
     thumbs_tried: RefCell<std::collections::HashSet<String>>,   // projects already tried this run
     covers: RefCell<std::collections::HashMap<String, Option<Pixmap>>>, // covers by project key (None = none)
     cover_wnd: Cell<HWND>,                // the popup that shows a cover
@@ -304,6 +323,9 @@ pub struct App {
     list_rect: Cell<RECT>,               // where the list is, for the rounded panel around it (Neon)
     cat_filter: RefCell<Option<String>>, // the selected tab: None = All
     tab_hot: Cell<isize>,
+    tab_drag: RefCell<Option<(String, i32)>>, // a category tab pressed (name, x) and possibly being dragged
+    tab_dragging: Cell<bool>,
+    tab_drop: Cell<(i32, usize)>, // while dragging: x of the drop mark and the place the tab would take
     tab_scroll: Cell<i32>,
     tab_gutter: Cell<i32>, // width of each scroll arrow of the tab strip; 0 while every tab fits
 }
@@ -469,6 +491,7 @@ impl App {
             neon: Cell::new(neon),
             fx_cache: RefCell::new(std::collections::HashMap::new()),
             thumbs: RefCell::new(std::collections::HashMap::new()),
+            tab_icons: RefCell::new(std::collections::HashMap::new()),
             thumbs_tried: RefCell::new(std::collections::HashSet::new()),
             covers: RefCell::new(std::collections::HashMap::new()),
             cover_wnd: Cell::new(null_mut()),
@@ -488,6 +511,9 @@ impl App {
             list_rect: Cell::new(RECT { left: 0, top: 0, right: 0, bottom: 0 }),
             cat_filter: RefCell::new(None),
             tab_hot: Cell::new(-1),
+            tab_drag: RefCell::new(None),
+            tab_dragging: Cell::new(false),
+            tab_drop: Cell::new((-1, 0)),
             tab_scroll: Cell::new(0),
             tab_gutter: Cell::new(0),
         }
@@ -1036,7 +1062,10 @@ impl App {
             self.suppress.set(true);
             {
                 let data = self.data.borrow();
-                let order = sort_order(&data.projects, &self.sort_col.borrow(), self.sort_asc.get());
+                let mut order = sort_order(&data.projects, &self.sort_col.borrow(), self.sort_asc.get());
+                if data.settings.favorites_first {
+                    order = favorites_first(&data.projects, order);
+                }
                 *self.view.borrow_mut() = filter_order(&data.projects, order, self.cat_filter.borrow().as_deref());
             }
             SendMessageW(c.list, LVM_SETITEMCOUNT, self.view.borrow().len(), LVSICF_NOSCROLL as isize);
@@ -1068,7 +1097,7 @@ impl App {
             None => return String::new(),
         };
         match col {
-            0 => display_name(p),
+            0 => list_name(p),
             1 => repo_label(p),
             2 => release_label(p),
             3 => published_label(p),
@@ -1238,15 +1267,19 @@ impl App {
         if self.busy.get() {
             return;
         }
-        let snapshot: Vec<(String, Option<String>, String, String, bool, String)> = self
-            .data
-            .borrow()
-            .projects
-            .iter()
-            .map(|p| (p.host.clone().unwrap_or_default(), p.kind.clone(), p.owner.clone(), p.repo.clone(), p.include_prereleases, project_key(p)))
-            .collect();
+        let only_favorites = self.cat_filter.borrow().as_deref() == Some(FAV_FILTER);
+        let snapshot: Vec<(String, Option<String>, String, String, bool, String)> = {
+            let d = self.data.borrow();
+            check_order(&d.projects, only_favorites)
+                .into_iter()
+                .map(|i| {
+                    let p = &d.projects[i];
+                    (p.host.clone().unwrap_or_default(), p.kind.clone(), p.owner.clone(), p.repo.clone(), p.include_prereleases, project_key(p))
+                })
+                .collect()
+        };
         if snapshot.is_empty() {
-            self.set_status(t("Nothing to check - add a project first."));
+            self.set_status(if only_favorites { t("No favorites yet: star a project first.") } else { t("Nothing to check - add a project first.") });
             return;
         }
         let token = self.token();
@@ -1263,11 +1296,12 @@ impl App {
             let next = Arc::new(AtomicUsize::new(0));
             let stop = Arc::new(AtomicBool::new(false));
             let done = Arc::new(Mutex::new(Vec::new()));
+            let gone_found: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
             let token = Arc::new(token);
             let workers = snapshot.len().min(6);
             let handles: Vec<_> = (0..workers)
                 .map(|_| {
-                    let (snapshot, next, stop, done, token, net) = (snapshot.clone(), next.clone(), stop.clone(), done.clone(), token.clone(), net.clone());
+                    let (snapshot, next, stop, done, token, net, gone_keys_found) = (snapshot.clone(), next.clone(), stop.clone(), done.clone(), token.clone(), net.clone(), gone_found.clone());
                     std::thread::spawn(move || loop {
                         if stop.load(Ordering::SeqCst) {
                             break;
@@ -1280,7 +1314,14 @@ impl App {
                                 stop.store(true, Ordering::SeqCst);
                                 (key.clone(), None, Some(m))
                             }
-                            Err(e) => (key.clone(), None, Some(e.to_string())),
+                            Err(e) => {
+                                if matches!(e, GitHubError::NotFound(_)) {
+                                    if let Ok(mut g) = gone_keys_found.lock() {
+                                        g.push(key.clone());
+                                    }
+                                }
+                                (key.clone(), None, Some(e.to_string()))
+                            }
                         };
                         if let Ok(mut v) = done.lock() {
                             v.push((i, entry));
@@ -1294,7 +1335,8 @@ impl App {
             let mut all = done.lock().map(|mut v| std::mem::take(&mut *v)).unwrap_or_default();
             all.sort_by_key(|(i, _)| *i); // the order of the list, whatever finished first
             let results: Vec<_> = all.into_iter().map(|(_, e)| e).collect();
-            post_job(target, Job::Checked { results, rate: net.rate_remaining() });
+            let gone = gone_found.lock().map(|g| g.clone()).unwrap_or_default();
+            post_job(target, Job::Checked { results, rate: net.rate_remaining(), gone });
         });
     }
 
@@ -1450,6 +1492,9 @@ impl App {
                     // "Reset name" brings the repository name back.
                     custom_name,
                     category: None,
+                    favorite: false,
+                    trashed: false,
+                    gone: 0,
                 };
                 // keep the same cleaning as imports (long titles etc.)
                 if let Some(n) = normalize_project(&serde_json::to_value(&p).unwrap_or_default()) {
@@ -1493,7 +1538,7 @@ impl App {
                     message_box(self.hwnd.get(), &tr!("{}\nThe project was added without a category.", e), MB_OK | MB_ICONINFORMATION);
                 }
             }
-            Job::Checked { results, rate } => {
+            Job::Checked { results, rate, gone } => {
                 let now = now_iso();
                 let mut errors = 0;
                 {
@@ -1504,6 +1549,11 @@ impl App {
                                 errors += 1;
                             }
                             apply_result(p, latest.clone(), err.clone(), &now);
+                            if gone.contains(key) {
+                                p.gone = p.gone.saturating_add(1);
+                            } else if err.is_none() {
+                                p.gone = 0;
+                            }
                         }
                     }
                 }
@@ -1516,6 +1566,10 @@ impl App {
                 }
                 if let Some(r) = rate {
                     msg.push_str(&tr!(". API calls left this hour: {}", r));
+                }
+                let lost = gone_keys(&self.data.borrow().projects).len();
+                if lost > 0 {
+                    msg.push_str(&tr!(". {} may be gone: right-click the All tab", count(lost, t("project"), t("projects"))));
                 }
                 self.set_status(&(msg + "."));
             }
@@ -1547,7 +1601,7 @@ impl App {
 
     /// "Mark all as seen": every project with a release not seen yet, in every tab.
     fn mark_all_seen(&self) {
-        let waiting = self.data.borrow().projects.iter().filter(|p| has_update(p) && p.latest.is_some()).count();
+        let waiting = self.data.borrow().projects.iter().filter(|p| !p.trashed && has_update(p) && p.latest.is_some()).count();
         if waiting > 0 {
             let msg = tr!("Mark {} as seen?\n\nTheir \"Update available\" marks will be cleared.", count(waiting, t("project"), t("projects")));
             if message_box(self.hwnd.get(), &msg, MB_YESNO | MB_ICONQUESTION) != IDYES {
@@ -1557,7 +1611,7 @@ impl App {
         let n = {
             let mut d = self.data.borrow_mut();
             let mut n = 0;
-            for p in d.projects.iter_mut() {
+            for p in d.projects.iter_mut().filter(|p| !p.trashed) {
                 if has_update(p) {
                     if let Some(l) = p.latest.clone() {
                         p.seen_id = Some(l.id);
@@ -1860,6 +1914,32 @@ impl App {
         self.set_status(&tr!("Removed: {}.", count(keys.len(), t("project"), t("projects"))));
     }
 
+    fn toggle_favorite_selected(&self) {
+        let keys = self.selected_keys();
+        if keys.is_empty() {
+            self.set_status(t("Select one or more projects first."));
+            return;
+        }
+        let on = toggle_favorite(&mut self.data.borrow_mut(), &keys);
+        self.persist();
+        self.render();
+        self.set_status(&if on { tr!("Added to favorites: {}.", count(keys.len(), t("project"), t("projects"))) } else { tr!("Removed from favorites: {}.", count(keys.len(), t("project"), t("projects"))) });
+    }
+
+    /// Move the selection to the Trash (it is kept, no longer checked) or bring it back.
+    fn trash_selected(&self, trash: bool) {
+        let keys = self.selected_keys();
+        if keys.is_empty() {
+            self.set_status(t("Select one or more projects first."));
+            return;
+        }
+        let n = set_trashed(&mut self.data.borrow_mut(), &keys, trash);
+        self.forget_view();
+        self.persist();
+        self.render();
+        self.set_status(&if trash { tr!("Moved to the Trash: {}.", count(n, t("project"), t("projects"))) } else { tr!("Restored: {}.", count(n, t("project"), t("projects"))) });
+    }
+
     fn rename_selected(&self) {
         if self.grid_mode.get() {
             // no inline editor in the grid: a small window asks for the name
@@ -2005,6 +2085,15 @@ impl App {
             add(M_OPEN, t("Open release page"), 0);
             add(M_REPO, t("Open repository"), 0);
             add(M_SEEN, t("Mark as seen"), 0);
+            let chosen = self.selected_projects();
+            let all_fav = chosen.iter().all(|p| p.favorite);
+            let all_trashed = chosen.iter().all(|p| p.trashed);
+            add(M_FAV, if all_fav { t("Remove from favorites") } else { t("Add to favorites") }, 0);
+            if all_trashed {
+                add(M_RESTORE, t("Restore from the Trash"), 0);
+            } else {
+                add(M_TRASH, t("Move to the Trash"), 0);
+            }
             AppendMenuW(menu, MF_SEPARATOR, 0, null());
             add(M_RENAME, t("Rename...\tF2"), if sel.len() == 1 { 0 } else { MF_GRAYED });
             add(M_RESET, t("Reset name"), if sel.iter().any(|s| s.1) { 0 } else { MF_GRAYED });
@@ -2046,6 +2135,9 @@ impl App {
             M_COVER_CLEAR => self.clear_cover(),
             M_COVER_FIND => self.find_covers(),
             M_NOTES => self.save_notes_of_selected(),
+            M_FAV => self.toggle_favorite_selected(),
+            M_TRASH => self.trash_selected(true),
+            M_RESTORE => self.trash_selected(false),
             M_PRE => self.toggle_prerelease(),
             M_REMOVE => self.remove_selected(),
             M_CAT_NONE => self.set_category_of_selected(""),
@@ -2347,7 +2439,7 @@ impl App {
         }
         let filter = self.cat_filter.borrow().clone();
         if let Some(f) = filter {
-            if !cats.iter().any(|c| same_category(c, &f)) {
+            if !is_special_filter(&f) && !cats.iter().any(|c| same_category(c, &f)) {
                 *self.cat_filter.borrow_mut() = None;
             }
         }
@@ -2360,14 +2452,15 @@ impl App {
 
     /// The category box follows the tab, so the next project added lands in the tab being looked at.
     fn sync_combo_with_tab(&self) {
-        let f = self.cat_filter.borrow().clone().unwrap_or_default();
+        let f = self.cat_filter.borrow().clone().filter(|f| !is_special_filter(f)).unwrap_or_default();
         self.set_combo_text(&f);
     }
 
     /// Tabs as (label, filter): "All" first, then one per category.
     fn tab_items(&self) -> Vec<(String, Option<String>)> {
-        let mut v = vec![(t("All").to_string(), None)];
+        let mut v = vec![(t("All").to_string(), None), (t("Favorites").to_string(), Some(FAV_FILTER.to_string()))];
         v.extend(self.categories().into_iter().map(|c| (c.clone(), Some(c))));
+        v.push((t("Trash").to_string(), Some(TRASH_FILTER.to_string())));
         v
     }
 
@@ -2413,6 +2506,96 @@ impl App {
         (sz.cx + self.s(10)).max(self.s(17))
     }
 
+    fn icons_dir(&self) -> PathBuf {
+        self.data_path.parent().map(|p| p.join("icons")).unwrap_or_else(|| PathBuf::from("icons"))
+    }
+
+    /// The colour and the icon of tab `i`: the Favorites and Trash tabs have their own; a category takes
+    /// what the user chose, else the colour of its system.
+    fn tab_look(&self, items: &[(String, Option<String>)], i: usize) -> (Option<Rgb>, TabIcon) {
+        match items.get(i).and_then(|(_, f)| f.as_deref()) {
+            None => (None, TabIcon::None),
+            Some(FAV_FILTER) => (Some(Rgb(0xFF, 0xC8, 0x3D)), TabIcon::Kind(IconKind::Star)),
+            Some(TRASH_FILTER) => (Some(Rgb(0x8B, 0x90, 0xA0)), TabIcon::Kind(IconKind::Bin)),
+            Some(name) => {
+                let d = self.data.borrow();
+                let custom = style_of(&d.settings, name).and_then(|s| s.color).map(|c| Rgb((c >> 16) as u8, (c >> 8) as u8, c as u8));
+                // the maker's colour as before; systems without one (Amiga, Multi ...) take their badge's
+                let color = custom.or_else(|| system_brand(name).map(|b| b.rgb())).or_else(|| system_badge(name).map(|b| if b.bg.0 as u32 + b.bg.1 as u32 + b.bg.2 as u32 > 150 { b.bg } else { b.fg }));
+                (color, tab_icon(&d.settings, name))
+            }
+        }
+    }
+
+    /// One art pixel of a drawn icon, in device pixels.
+    fn icon_px(&self) -> usize {
+        (((self.s(10) + 5) / 10).max(1)) as usize
+    }
+
+    /// The picture chosen for a category, read once.
+    fn file_icon(&self, name: &str) -> Option<Pixmap> {
+        let key = name.to_lowercase();
+        if let Some(c) = self.tab_icons.borrow().get(&key) {
+            return c.clone();
+        }
+        let loaded = std::fs::read(self.icons_dir().join(icon_file_name(name))).ok().and_then(|b| decode_image_max(&b, MAX_ICON_SOURCE_BYTES).ok());
+        self.tab_icons.borrow_mut().insert(key, loaded.clone());
+        loaded
+    }
+
+    unsafe fn badge_size(&self, hdc: HDC, label: &str) -> (i32, i32) {
+        let old = SelectObject(hdc, self.fonts.get().badge as HGDIOBJ);
+        let t = w(label);
+        let mut sz = SIZE { cx: 0, cy: 0 };
+        GetTextExtentPoint32W(hdc, t.as_ptr(), (t.len() - 1) as i32, &mut sz);
+        SelectObject(hdc, old);
+        ((sz.cx + self.s(10)).max(self.s(24)), self.s(17))
+    }
+
+    /// Width the icon takes at the left of a tab, with the gap after it (0 = no icon).
+    unsafe fn tab_icon_width(&self, hdc: HDC, icon: &TabIcon, name: &str) -> i32 {
+        let gap = self.s(5);
+        match icon {
+            TabIcon::None => 0,
+            TabIcon::Kind(_) => icon_side(self.icon_px()) as i32 + gap,
+            TabIcon::Badge(b) => self.badge_size(hdc, &b.label).0 + gap,
+            TabIcon::File => if self.file_icon(name).is_some() { self.s(18) + gap } else { 0 },
+        }
+    }
+
+    /// Draw the icon with its left edge at `x`, centred between `top` and `bottom`.
+    unsafe fn draw_tab_icon(&self, hdc: HDC, icon: &TabIcon, name: &str, color: Rgb, x: i32, top: i32, bottom: i32) {
+        match icon {
+            TabIcon::None => {}
+            TabIcon::Kind(k) => {
+                let px = self.icon_px();
+                let side = icon_side(px) as i32;
+                let pm = icon_pixmap(*k, color, px);
+                blend_pixmap(hdc, x, (top + bottom - side) / 2, &pm);
+            }
+            TabIcon::Badge(b) => {
+                let (bw, bh) = self.badge_size(hdc, &b.label);
+                let y = (top + bottom - bh) / 2;
+                let edge = Rgb(((b.bg.0 as u16 + b.fg.0 as u16 * 2) / 3) as u8, ((b.bg.1 as u16 + b.fg.1 as u16 * 2) / 3) as u8, ((b.bg.2 as u16 + b.fg.2 as u16 * 2) / 3) as u8);
+                let st = Style { fill: Some((b.bg, 1.0)), border: Some((edge, 1.0)), ..Default::default() };
+                self.neon_box(hdc, RECT { left: x, top: y, right: x + bw, bottom: y + bh }, 0, self.s(5), &st);
+                let old = SelectObject(hdc, self.fonts.get().badge as HGDIOBJ);
+                SetTextColor(hdc, colorref_of(b.fg));
+                let t = w(&b.label);
+                let mut r = RECT { left: x, top: y, right: x + bw, bottom: y + bh };
+                DrawTextW(hdc, t.as_ptr(), -1, &mut r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                SelectObject(hdc, old);
+            }
+            TabIcon::File => {
+                if let Some(src) = self.file_icon(name) {
+                    let side = self.s(18);
+                    let small = shrink_to(&src, side as usize);
+                    blend_pixmap(hdc, x + (side - small.w as i32) / 2, (top + bottom - small.h as i32) / 2, &small);
+                }
+            }
+        }
+    }
+
     /// (left, right) of every tab in the strip's own coordinates, scrolling applied. A tab with a
     /// badge is wider by the badge.
     unsafe fn tab_spans(&self, hdc: HDC, items: &[(String, Option<String>)]) -> Vec<(i32, i32)> {
@@ -2420,15 +2603,16 @@ impl App {
         let totals = self.tab_totals(items);
         let (pad, gap) = (self.s(14), self.s(4));
         let mut widths = Vec::new();
-        for (((label, _), &n), &total) in items.iter().zip(counts.iter()).zip(totals.iter()) {
+        for (i, (((label, _), &n), &total)) in items.iter().zip(counts.iter()).zip(totals.iter()).enumerate() {
             let count = self.count_width(hdc, total) + self.s(6);
+            let icon_w = { let (_, ic) = self.tab_look(items, i); self.tab_icon_width(hdc, &ic, label) };
             let old = SelectObject(hdc, self.fonts.get().bold as HGDIOBJ);
             let t = w(label);
             let mut sz = SIZE { cx: 0, cy: 0 };
             GetTextExtentPoint32W(hdc, t.as_ptr(), (t.len() - 1) as i32, &mut sz);
             let badge = if n > 0 { self.badge_width(hdc, n) + self.s(6) } else { 0 };
             SelectObject(hdc, old);
-            widths.push((sz.cx + 2 * pad).min(self.s(240)) + badge + count);
+            widths.push((sz.cx + 2 * pad).min(self.s(240)) + badge + count + icon_w);
         }
         // When the tabs do not fit, an arrow is reserved at each end and the tabs scroll between them.
         let mut rc: RECT = std::mem::zeroed();
@@ -2569,11 +2753,11 @@ impl App {
             }
             let badge_w = self.badge_width(mem, counts[i]);
             let is_sel = i == selected;
-            let brand = if i > 0 { system_brand(label) } else { None };
+            let (brand, icon) = self.tab_look(&items, i);
             let cnt_w = self.count_width(mem, totals[i]);
             // Neon: a tab takes its brand's colour (the selected one outlines itself in it)
             let (ta, tb) = match brand {
-                Some(b) if p.neon => (b.rgb(), b.rgb()),
+                Some(c) if p.neon => (c, c),
                 _ => (rgb(p.accent), rgb(p.accent2)),
             };
             if p.neon && (is_sel || i as isize == hot) {
@@ -2601,8 +2785,8 @@ impl App {
                 if is_sel { p.fg } else { p.sub_fg }
             } else if is_sel {
                 colorref_of(ta)
-            } else if let Some(b) = brand {
-                mix_colorref(b.rgb(), rgb_from_colorref(p.sub_fg), 0.3) // the brand colour, a little muted
+            } else if let Some(c) = brand {
+                mix_colorref(c, rgb_from_colorref(p.sub_fg), 0.3) // the brand colour, a little muted
             } else {
                 p.sub_fg
             };
@@ -2612,7 +2796,12 @@ impl App {
             let badge_space = if badge_w > 0 { badge_w + self.s(6) } else { 0 };
             let cnt_right = r - self.s(8) - badge_space;
             let label_right = cnt_right - cnt_w - self.s(4);
-            let mut tr = RECT { left: l + self.s(6), top: self.s(3), right: label_right, bottom: cr.bottom - 1 };
+            let icon_w = self.tab_icon_width(mem, &icon, label);
+            if icon_w > 0 {
+                self.draw_tab_icon(mem, &icon, label, brand.unwrap_or(rgb(p.accent)), l + self.s(8), self.s(3), cr.bottom - 1);
+                SetTextColor(mem, text_color);
+            }
+            let mut tr = RECT { left: l + self.s(6) + icon_w, top: self.s(3), right: label_right, bottom: cr.bottom - 1 };
             DrawTextW(mem, t.as_ptr(), -1, &mut tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
             SelectObject(mem, old);
             {
@@ -2651,6 +2840,14 @@ impl App {
                 let accent = CreateSolidBrush(p.sel_bg);
                 FillRect(mem, &RECT { left: l + self.s(6), top: cr.bottom - self.s(3), right: r - self.s(6), bottom: cr.bottom - 1 }, accent);
                 DeleteObject(accent as HGDIOBJ);
+            }
+        }
+        if self.tab_dragging.get() {
+            let (mx, _) = self.tab_drop.get();
+            if mx >= 0 {
+                let m = CreateSolidBrush(colorref_of(rgb(p.accent)));
+                FillRect(mem, &RECT { left: mx - self.s(1), top: self.s(4), right: mx + self.s(2), bottom: cr.bottom - self.s(3) }, m);
+                DeleteObject(m as HGDIOBJ);
             }
         }
         // scroll arrows: the tabs run under nothing at the ends, the arrows sit on a plain strip
@@ -2716,6 +2913,32 @@ impl App {
                     self.tab_hot.set(now);
                     InvalidateRect(hwnd, null(), 0);
                 }
+                // a pressed category tab dragged sideways: show where it would drop
+                let pressed = self.tab_drag.borrow().clone();
+                if let Some((_, x0)) = pressed {
+                    if wp & 0x0001 != 0 && (self.tab_dragging.get() || (x - x0).abs() > self.s(6)) {
+                        self.tab_dragging.set(true);
+                        let items = self.tab_items();
+                        let (spans, _, _) = self.tabs_metrics(hwnd);
+                        let ncat = items.len().saturating_sub(3);
+                        let first = 2;
+                        let (mark, place) = match spans.iter().position(|&(l, r)| x >= l && x < r) {
+                            Some(ti) if ti >= first && ti < first + ncat => {
+                                let (l, r) = spans[ti];
+                                let after = x >= (l + r) / 2;
+                                (if after { r } else { l }, (ti - first) * 2 + after as usize)
+                            }
+                            Some(ti) if ti >= first + ncat => (spans[first + ncat].0, ncat * 2), // on the Trash: the end
+                            Some(_) => (spans.get(first).map_or(0, |s| s.0), 0),                  // on All / Favorites: the start
+                            None if spans.get(first).is_some_and(|s| x < s.0) => (spans[first].0, 0),
+                            None => (spans.get(first + ncat).map_or(0, |s| s.0), ncat * 2),
+                        };
+                        if self.tab_drop.get() != (mark, place) {
+                            self.tab_drop.set((mark, place));
+                            InvalidateRect(hwnd, null(), 0);
+                        }
+                    }
+                }
             }
             WM_MOUSELEAVE => {
                 self.tab_hot.set(-1);
@@ -2732,21 +2955,42 @@ impl App {
                     InvalidateRect(hwnd, null(), 0);
                 } else if let Some(i) = hit(self) {
                     self.select_tab(i);
+                    // a category tab can be dragged to a new place
+                    let items = self.tab_items();
+                    if i >= 2 && i + 1 < items.len() {
+                        *self.tab_drag.borrow_mut() = Some((items[i].0.clone(), x));
+                        self.tab_dragging.set(false);
+                        self.tab_drop.set((-1, 0));
+                        SetCapture(hwnd);
+                    }
                 }
+            }
+            WM_LBUTTONUP | WM_CAPTURECHANGED => {
+                let pressed = self.tab_drag.borrow_mut().take();
+                let was_dragging = self.tab_dragging.replace(false);
+                let (_, place) = self.tab_drop.replace((-1, 0));
+                if msg == WM_LBUTTONUP {
+                    ReleaseCapture();
+                }
+                if let (Some((name, _)), true, WM_LBUTTONUP) = (pressed, was_dragging, msg) {
+                    let from = self.categories().iter().position(|c| same_category(c, &name));
+                    let count = self.categories().len();
+                    if let Some(to) = from.and_then(|f| drop_place(f, place / 2, place % 2 == 1, count)) {
+                        if move_category_to(&mut self.data.borrow_mut(), &name, to) {
+                            self.persist();
+                            self.refresh_categories();
+                            self.scroll_tabs_to_selected();
+                        }
+                    }
+                }
+                InvalidateRect(hwnd, null(), 0);
             }
             WM_RBUTTONUP => {
                 let items = self.tab_items();
-                if let Some(i) = hit(self).filter(|&i| i > 0 && i < items.len()) {
-                    let name = items[i].0.clone();
+                if let Some(i) = hit(self).filter(|&i| i < items.len()) {
                     let mut pt = POINT { x, y };
                     ClientToScreen(hwnd, &mut pt);
-                    let menu = CreatePopupMenu();
-                    AppendMenuW(menu, MF_STRING, M_TAB_DELETE as usize, w(t("Delete this category")).as_ptr());
-                    let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, self.hwnd.get(), null());
-                    DestroyMenu(menu);
-                    if cmd as u32 == M_TAB_DELETE {
-                        self.delete_category(&name);
-                    }
+                    self.tab_menu(&items, i, pt);
                 }
             }
             WM_MOUSEWHEEL => {
@@ -2757,6 +3001,240 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// The right-click menu of a tab: what can be done depends on which one it is.
+    unsafe fn tab_menu(&self, items: &[(String, Option<String>)], i: usize, pt: POINT) {
+        let menu = CreatePopupMenu();
+        let add = |m: HMENU, id: u32, text: &str, flags: u32| {
+            AppendMenuW(m, MF_STRING | flags, id as usize, w(&text.replace('&', "&&")).as_ptr());
+        };
+        let filter = items[i].1.clone();
+        let name = items[i].0.clone();
+        let category = filter.as_deref().filter(|f| !is_special_filter(f)).map(String::from);
+        match filter.as_deref() {
+            None => {
+                let n = gone_keys(&self.data.borrow().projects).len();
+                add(menu, M_TAB_SORT, t("Sort the tabs A-Z"), 0);
+                AppendMenuW(menu, MF_SEPARATOR, 0, null());
+                add(menu, M_TAB_GONE, &tr!("Move the projects that look gone to the Trash ({})...", n), if n > 0 { 0 } else { MF_GRAYED });
+            }
+            Some(TRASH_FILTER) => {
+                let n = project_count(&self.data.borrow().projects, Some(TRASH_FILTER));
+                add(menu, M_TAB_RESTORE_ALL, t("Restore everything"), if n > 0 { 0 } else { MF_GRAYED });
+                add(menu, M_TAB_EMPTY, t("Empty the Trash..."), if n > 0 { 0 } else { MF_GRAYED });
+            }
+            Some(FAV_FILTER) => {
+                DestroyMenu(menu);
+                return;
+            }
+            Some(_) => {
+                let cats = self.categories();
+                let at = cats.iter().position(|c| same_category(c, &name));
+                add(menu, M_TAB_RENAME, t("Rename..."), 0);
+                add(menu, M_TAB_LEFT, t("Move left"), if at.is_some_and(|a| a > 0) { 0 } else { MF_GRAYED });
+                add(menu, M_TAB_RIGHT, t("Move right"), if at.is_some_and(|a| a + 1 < cats.len()) { 0 } else { MF_GRAYED });
+                add(menu, M_TAB_SORT, t("Sort the tabs A-Z"), 0);
+                AppendMenuW(menu, MF_SEPARATOR, 0, null());
+                let (has_color, has_icon, has_system) = {
+                    let d = self.data.borrow();
+                    let s = style_of(&d.settings, &name);
+                    (s.is_some_and(|s| s.color.is_some()), s.and_then(|s| s.icon.clone()), s.is_some_and(|s| s.system.is_some()))
+                };
+                add(menu, M_TAB_COLOR, t("Color..."), 0);
+                add(menu, M_TAB_COLOR_AUTO, t("Automatic color"), if has_color { 0 } else { MF_GRAYED });
+                let sub = CreatePopupMenu();
+                let mark = |on: bool| if on { MF_CHECKED } else { 0 };
+                add(sub, M_TAB_ICON_AUTO, t("Automatic"), mark(has_icon.is_none()));
+                add(sub, M_TAB_ICON_NONE, t("No icon"), mark(has_icon.as_deref() == Some("none")));
+                add(sub, M_TAB_ICON_BADGE, t("Initials in a square"), mark(has_icon.as_deref() == Some("badge")));
+                add(sub, M_TAB_ICON_FILE, t("Picture from a file..."), mark(has_icon.as_deref() == Some("file")));
+                AppendMenuW(sub, MF_SEPARATOR, 0, null());
+                for (k, kind) in ALL_ICONS.iter().enumerate().filter(|(_, k)| !matches!(k, IconKind::Star | IconKind::Bin)) {
+                    add(sub, M_TAB_ICON_KIND + k as u32, icon_label(*kind), mark(has_icon.as_deref() == Some(kind.key())));
+                }
+                AppendMenuW(menu, MF_POPUP, sub as usize, w(t("Icon")).as_ptr());
+                add(menu, M_TAB_SYSTEM, t("System for covers..."), 0);
+                let _ = has_system;
+                AppendMenuW(menu, MF_SEPARATOR, 0, null());
+                add(menu, M_TAB_DELETE, t("Delete this category"), 0);
+            }
+        }
+        let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, self.hwnd.get(), null()) as u32;
+        DestroyMenu(menu);
+        match (cmd, category) {
+            (M_TAB_SORT, _) => {
+                let changed = sort_categories(&mut self.data.borrow_mut());
+                if changed {
+                    self.persist();
+                    self.refresh_categories();
+                    self.scroll_tabs_to_selected();
+                }
+                self.set_status(if changed { t("Tabs sorted A-Z.") } else { t("The tabs are already in A-Z order.") });
+            }
+            (M_TAB_GONE, _) => self.trash_gone(),
+            (M_TAB_RESTORE_ALL, _) => self.restore_all(),
+            (M_TAB_EMPTY, _) => self.empty_the_trash(),
+            (M_TAB_DELETE, Some(c)) => self.delete_category(&c),
+            (M_TAB_RENAME, Some(c)) => self.rename_category_ui(&c),
+            (M_TAB_LEFT, Some(c)) => self.move_category_ui(&c, -1),
+            (M_TAB_RIGHT, Some(c)) => self.move_category_ui(&c, 1),
+            (M_TAB_COLOR, Some(c)) => self.choose_category_color(&c),
+            (M_TAB_COLOR_AUTO, Some(c)) => {
+                set_category_color(&mut self.data.borrow_mut(), &c, None);
+                self.styles_changed();
+            }
+            (M_TAB_SYSTEM, Some(c)) => self.choose_category_system(&c),
+            (M_TAB_ICON_FILE, Some(c)) => self.choose_category_icon_file(&c),
+            (M_TAB_ICON_AUTO, Some(c)) => self.set_icon_choice(&c, None),
+            (M_TAB_ICON_NONE, Some(c)) => self.set_icon_choice(&c, Some("none")),
+            (M_TAB_ICON_BADGE, Some(c)) => self.set_icon_choice(&c, Some("badge")),
+            (k, Some(c)) if (M_TAB_ICON_KIND..M_TAB_ICON_KIND + ALL_ICONS.len() as u32).contains(&k) => {
+                self.set_icon_choice(&c, Some(ALL_ICONS[(k - M_TAB_ICON_KIND) as usize].key()));
+            }
+            _ => {}
+        }
+    }
+
+    /// After a colour, icon or platform changed: save and redraw the tabs, the list and the grid.
+    fn styles_changed(&self) {
+        self.persist();
+        self.tab_icons.borrow_mut().clear();
+        self.fx_cache.borrow_mut().clear();
+        self.refresh_categories();
+        self.render();
+        self.grid_invalidate();
+    }
+
+    fn set_icon_choice(&self, name: &str, icon: Option<&str>) {
+        set_category_icon(&mut self.data.borrow_mut(), name, icon);
+        self.styles_changed();
+    }
+
+    fn rename_category_ui(&self, name: &str) {
+        let Some(typed) = dialogs::show_name_prompt(self, t("Rename category"), t("New name of the category"), name) else { return };
+        let was_on = self.cat_filter.borrow().as_deref().is_some_and(|f| same_category(f, name));
+        let result = rename_category(&mut self.data.borrow_mut(), name, &typed);
+        match result {
+            Ok(new) => {
+                if was_on {
+                    *self.cat_filter.borrow_mut() = Some(new.clone());
+                }
+                self.tab_icons.borrow_mut().clear();
+                self.persist();
+                self.refresh_categories();
+                self.sync_combo_with_tab();
+                self.render();
+                self.set_status(&tr!("Category renamed to \"{}\".", new));
+            }
+            Err(e) => {
+                message_box(self.hwnd.get(), &e, MB_OK | MB_ICONINFORMATION);
+            }
+        }
+    }
+
+    fn move_category_ui(&self, name: &str, delta: i32) {
+        if move_category(&mut self.data.borrow_mut(), name, delta) {
+            self.persist();
+            self.refresh_categories();
+            self.scroll_tabs_to_selected();
+        }
+    }
+
+    fn choose_category_color(&self, name: &str) {
+        let start = {
+            let d = self.data.borrow();
+            style_of(&d.settings, name).and_then(|s| s.color).unwrap_or(0x5A78FF)
+        };
+        if let Some(c) = choose_color(self.hwnd.get(), start) {
+            set_category_color(&mut self.data.borrow_mut(), name, Some(c));
+            self.styles_changed();
+        }
+    }
+
+    /// The system covers are looked up for, when the category's name says nothing ("Multi", a name of its own).
+    fn choose_category_system(&self, name: &str) {
+        let current = {
+            let d = self.data.borrow();
+            style_of(&d.settings, name).and_then(|s| s.system.clone()).unwrap_or_default()
+        };
+        let Some(typed) = dialogs::show_name_prompt(self, t("System for covers"), t("System of this category (PS1, PS2, Saturn, N64 ...); empty = from the name"), &current) else { return };
+        let typed = clean_category(&typed);
+        if !typed.is_empty() && libretro_system(&typed).is_none() {
+            message_box(self.hwnd.get(), t("That is not a system the covers archive knows. Try a name like PS1, PS2, Saturn, N64, SNES or Dreamcast."), MB_OK | MB_ICONINFORMATION);
+            return;
+        }
+        set_category_system(&mut self.data.borrow_mut(), name, &typed);
+        self.persist();
+        self.set_status(&if typed.is_empty() { tr!("{}: the system is taken from the names again.", name) } else { tr!("{}: covers are looked up for {}.", name, typed) });
+    }
+
+    /// A small picture of the user's for the tab, kept in the `icons` folder next to projects.json.
+    fn choose_category_icon_file(&self, name: &str) {
+        let Some(path) = open_image_dialog(self.hwnd.get(), t("Choose a picture for the tab")) else { return };
+        let kept = std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| prepare_icon(&b));
+        let result = kept.and_then(|png| {
+            let dir = self.icons_dir();
+            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            std::fs::write(dir.join(icon_file_name(name)), png).map_err(|e| e.to_string())
+        });
+        match result {
+            Ok(()) => {
+                set_category_icon(&mut self.data.borrow_mut(), name, Some("file"));
+                self.styles_changed();
+            }
+            Err(e) => {
+                message_box(self.hwnd.get(), &tr!("Could not use that picture: {}", e), MB_OK | MB_ICONERROR);
+            }
+        }
+    }
+
+    /// Offer the projects whose repository looks gone ("not found" in the last checks) for the Trash.
+    fn trash_gone(&self) {
+        let (keys, names) = {
+            let d = self.data.borrow();
+            let keys = gone_keys(&d.projects);
+            let list: Vec<String> = d.projects.iter().filter(|p| keys.contains(&project_key(p))).map(display_name).collect();
+            (keys, list.iter().take(6).cloned().collect::<Vec<_>>().join("\n") + if list.len() > 6 { "\n..." } else { "" })
+        };
+        if keys.is_empty() {
+            self.set_status(t("No project looks gone."));
+            return;
+        }
+        let text = tr!("Move {} to the Trash?\n\nThe last checks did not find them (renamed, made private or deleted):\n{}\n\nYou can restore them from the Trash.", count(keys.len(), t("project"), t("projects")), names);
+        if message_box(self.hwnd.get(), &text, MB_YESNO | MB_ICONQUESTION) != IDYES {
+            return;
+        }
+        let n = set_trashed(&mut self.data.borrow_mut(), &keys, true);
+        self.forget_view();
+        self.persist();
+        self.render();
+        self.set_status(&tr!("Moved to the Trash: {}.", count(n, t("project"), t("projects"))));
+    }
+
+    fn restore_all(&self) {
+        let keys: Vec<String> = self.data.borrow().projects.iter().filter(|p| p.trashed).map(project_key).collect();
+        let n = set_trashed(&mut self.data.borrow_mut(), &keys, false);
+        self.forget_view();
+        self.persist();
+        self.render();
+        self.set_status(&tr!("Restored: {}.", count(n, t("project"), t("projects"))));
+    }
+
+    fn empty_the_trash(&self) {
+        let n = project_count(&self.data.borrow().projects, Some(TRASH_FILTER));
+        if n == 0 {
+            return;
+        }
+        if message_box(self.hwnd.get(), &tr!("Remove the {} in the Trash for good?", count(n, t("project"), t("projects"))), MB_YESNO | MB_ICONQUESTION) != IDYES {
+            return;
+        }
+        let removed = empty_trash(&mut self.data.borrow_mut());
+        self.forget_view();
+        self.persist();
+        self.refresh_categories();
+        self.render();
+        self.set_status(&tr!("Removed: {}.", count(removed, t("project"), t("projects"))));
     }
 
     /// Delete a category after asking; its projects stay in the list, without a category.
@@ -2945,7 +3423,7 @@ impl App {
             return;
         };
         let hwnd = self.hwnd.get();
-        let Some(path) = open_image_dialog(hwnd) else { return };
+        let Some(path) = open_image_dialog(hwnd, t("Choose a cover picture")) else { return };
         let key = project_key(&p);
         let made = std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| prepare_cover(&b));
         match made {
@@ -2997,7 +3475,21 @@ impl App {
             return;
         }
         let single = projects.len() == 1;
-        let jobs: Vec<CoverJob> = projects.iter().map(|p| CoverJob::of(p, self.cover_path(&project_key(p)).is_file())).collect();
+        // a category can name its system ("System for covers..."): the project is then looked up as that
+        let jobs: Vec<CoverJob> = {
+            let d = self.data.borrow();
+            projects
+                .iter()
+                .map(|p| {
+                    let sys = p.category.as_deref().and_then(|c| style_of(&d.settings, c)).and_then(|s| s.system.clone());
+                    let mut q = p.clone();
+                    if let Some(s) = sys {
+                        q.category = Some(s);
+                    }
+                    CoverJob::of(&q, self.cover_path(&project_key(p)).is_file())
+                })
+                .collect()
+        };
         self.cover_busy.set(true);
         self.set_status(t("Looking for covers ..."));
         let (net, dir, target) = (self.net.clone(), self.cover_dir(), self.hwnd.get() as usize);
@@ -3033,6 +3525,10 @@ impl App {
             None => tr!("Covers: {} found, {} already had one, {} not found, {} without a known system, {} failed.", r.found.len(), r.already, r.not_found, r.no_system, r.failed),
         };
         self.set_status(&msg);
+        if r.found.is_empty() && !(r.single.is_none() && r.failed > 0 && !err.is_empty()) {
+            // nothing came of it: the status line is easy to miss, so say it in a window too
+            message_box(self.hwnd.get(), &msg, MB_OK | MB_ICONINFORMATION);
+        }
         if r.single.is_none() && r.failed > 0 && !err.is_empty() {
             message_box(self.hwnd.get(), &tr!("Could not get the covers: {}", err), MB_OK | MB_ICONINFORMATION);
         }
@@ -3811,11 +4307,44 @@ fn open_file_dialog(owner: HWND) -> Option<String> {
     }
 }
 
-fn open_image_dialog(owner: HWND) -> Option<String> {
+fn icon_label(kind: IconKind) -> &'static str {
+    match kind {
+        IconKind::Pad => t("Game pad"),
+        IconKind::Disc => t("Disc console"),
+        IconKind::Cartridge => t("Cartridge console"),
+        IconKind::Handheld => t("Handheld"),
+        IconKind::Arcade => t("Arcade cabinet"),
+        IconKind::Computer => t("Computer"),
+        IconKind::Phone => t("Phone"),
+        IconKind::Star => t("Star"),
+        IconKind::Bin => t("Bin"),
+    }
+}
+
+/// The colour picker of Windows. `start` and the result are 0xRRGGBB.
+fn choose_color(owner: HWND, start: u32) -> Option<u32> {
+    unsafe {
+        use windows_sys::Win32::UI::Controls::Dialogs::{ChooseColorW, CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW};
+        let mut custom = [0u32; 16];
+        let mut cc: CHOOSECOLORW = std::mem::zeroed();
+        cc.lStructSize = std::mem::size_of::<CHOOSECOLORW>() as u32;
+        cc.hwndOwner = owner;
+        cc.rgbResult = ((start & 0xFF) << 16) | (start & 0xFF00) | ((start >> 16) & 0xFF); // 0xRRGGBB -> COLORREF
+        cc.lpCustColors = custom.as_mut_ptr();
+        cc.Flags = CC_RGBINIT | CC_FULLOPEN;
+        if ChooseColorW(&mut cc) == 0 {
+            return None;
+        }
+        let c = cc.rgbResult;
+        Some(((c & 0xFF) << 16) | (c & 0xFF00) | ((c >> 16) & 0xFF))
+    }
+}
+
+fn open_image_dialog(owner: HWND, title: &str) -> Option<String> {
     unsafe {
         let mut buf = vec![0u16; 1024];
         let filter: Vec<u16> = format!("{} (*.png, *.jpg)\0*.png;*.jpg;*.jpeg\0{} (*.*)\0*.*\0\0", t("Pictures (PNG, JPEG)"), t("All files")).encode_utf16().collect();
-        let title = w(t("Choose a cover picture"));
+        let title = w(title);
         let mut ofn: OPENFILENAMEW = std::mem::zeroed();
         ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
         ofn.hwndOwner = owner;
@@ -4230,7 +4759,7 @@ unsafe extern "system" fn tabs_sub(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM,
             }
             WM_ERASEBKGND => return 1,
             WM_SIZE => app.scroll_tabs_to_selected(),
-            WM_MOUSEMOVE | WM_MOUSELEAVE | WM_LBUTTONDOWN | WM_RBUTTONUP | WM_MOUSEWHEEL => app.tabs_mouse(hwnd, msg, wp, lp),
+            WM_MOUSEMOVE | WM_MOUSELEAVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_CAPTURECHANGED | WM_RBUTTONUP | WM_MOUSEWHEEL => app.tabs_mouse(hwnd, msg, wp, lp),
             _ => {}
         }
     }

@@ -1,5 +1,15 @@
 # Changelog
 
+## [3.5.0] - 2026-12-20
+Most of this comes from feedback by **[u/Falkoren](https://www.reddit.com/user/Falkoren/)** (Reddit) and by a user from France: thank you both!
+- **Favorites.** Right-click > *Add to favorites* puts a star in front of the name and lists the project in the new **Favorites** tab. *Settings > Show favorites first in the list* sorts them to the top everywhere. A check always looks at the favorites first, then at the projects checked longest ago; with the Favorites tab open, *Check for updates* checks **only** the favorites (useful with hundreds of projects).
+- **Trash.** Right-click > *Move to the Trash*: the project stays in your list, is not checked any more and is hidden from every other tab. The new **Trash** tab shows what is in it; there you can restore a project, restore everything or empty the Trash (asked first). A project whose repository comes back *not found* in two checks in a row is not touched by itself, but the **All** tab's menu offers *Move the projects that look gone to the Trash*, listing them first.
+- **Categories you can shape.** Right-click a category tab: *Rename...*, *Move left / right* (no more editing `projects.json`), *Color...* (and back to *Automatic color*), *Icon* and *System for covers...* (the system *Find covers online* uses for that category, for names like *Multi*).
+- **Sort the tabs A-Z.** Right-click any tab (or *All*) > *Sort the tabs A-Z*: numbers count by value (PS2 before PS10), capitals do not matter. For your own order, **drag a tab with the mouse** to a new place (a bar shows where it will land) or use *Move left / right*.
+- **Icons on the tabs.** By default a category named after a system gets a small rounded badge with its short name in colours that recall the machine (black for a PS2, white for a PS5, purple for GameCube and Game Boy Advance ...), also for Amiga, Commodore, DOS, Windows, Linux, Multi and more. They are plain text on a colour, with no logo. You can also choose a drawn pixel-art shape (game pad, disc console, cartridge console, handheld, arcade cabinet, computer, phone), the initials in a square, a **picture of your own** (*Picture from a file...*, kept small in an `icons` folder next to `projects.json`) or no icon.
+- **Find covers online** now says so in a window when nothing was found (before, only the status line did), with the reason (no system known in the name or category, not in the archive, or a network error).
+- Fix: *Mark all as seen* ignores projects in the Trash.
+
 ## [3.4.1] - 2026-12-02
 Three changes that come straight from a user's feedback. Credits: ideas and suggestions by **[u/Falkoren](https://www.reddit.com/user/Falkoren/)** on Reddit (r/recomps). Thank you!
 - **"Mark all as seen" now asks first.** It shows how many projects it will clear and waits for a Yes; nothing is asked when there is nothing to clear.

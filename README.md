@@ -16,13 +16,7 @@
 
 <br>
 
-<img src="docs/screenshot-grid.png" alt="KZ Release Tracker, grid view" width="860">
-<br><sub><b>Grid view</b></sub>
-
-<br>
-
-<img src="docs/screenshot-list.png" alt="KZ Release Tracker, list view" width="860">
-<br><sub><b>List view</b> (the classic one). Screenshots are in Italian: the app also speaks English, Español, Português and Français.</sub>
+<img src="docs/screenshot.png" alt="KZ Release Tracker, Neon theme" width="860">
 
 </div>
 
@@ -52,6 +46,8 @@ Get `KZReleaseTracker.exe` from the **[latest release](https://github.com/kingpi
 - **Covers you choose:** right-click a project > *Set cover...* and pick a picture from your PC; it is shown large when the mouse rests on the project. Kept in a `covers` folder next to `projects.json`; nothing is bundled or downloaded. *Find covers online* looks them up in the public [Libretro thumbnail archive](https://github.com/libretro-thumbnails) for the system in the project's name (`(PS1)`, `(Saturn)`...) or category; without a cover the project shows a card with its name. With your own free [SteamGridDB](https://www.steamgriddb.com) API key (*Settings*) it also finds modern games. Covers belong to their owners and are downloaded by you, for your own use.
 - **New-version notice:** once a day at most, at start-up, the app looks at the latest release of this repository and tells you once if a newer one is out, offering to open the download page. It never installs anything by itself; switch it off in *Settings*.
 - **Keep a copy of the README:** right-click > *Save README and release info* makes a folder named as in your list (in `notes`, next to `projects.json`) with the project's `README.md` and a `RELEASE.txt` with the latest release and its download page. Nothing else is downloaded.
+- **Favorites and Trash:** star the projects you care about (own tab, optionally first in the list, checked first; with the Favorites tab open the check covers only them). *Move to the Trash* keeps a project in the list without checking it; projects whose repository seems gone can be moved there in one go, after you confirm.
+- **Categories your way:** rename, reorder, colour, and an icon for each tab: a small badge with the system's short name by default, a drawn shape, or a picture of your own.
 - **List or grid.** A button at the bottom right switches to a grid of covers: name, release (with an *Update* pill) and author under each one.
 - **Import / Export** the list as `.json` (merge or replace; the token is never exported).
 - Sort by any column, per-monitor DPI, resizable columns. Portable: no installer, no registry entries. The data is `projects.json` next to the exe (or in `%APPDATA%\KZReleaseTracker` if that folder is read-only).
@@ -103,8 +99,6 @@ KZ Release Tracker is a fork, and it exists thanks to the work of others:
 - Feedback that shaped 3.4.1 (confirmation on *Mark all as seen*, the cover popup switch, *Save README and release info*) came from **[u/Falkoren](https://www.reddit.com/user/Falkoren/)** on Reddit.
 
 Built with [Rust](https://www.rust-lang.org), [serde](https://serde.rs), [serde_json](https://github.com/serde-rs/json) and [windows-sys](https://github.com/microsoft/windows-rs). Names and logos of consoles, games and companies belong to their owners; the app only uses their names as labels and their brand colours for the tabs.
-
-*Made in Italy, with love, from a gamer to gamers.*
 
 ## License
 

@@ -514,7 +514,7 @@ impl App {
         // 1: the name
         SelectObject(hdc, f.row_bold as HGDIOBJ);
         SetTextColor(hdc, fg);
-        let name = w(&display_name(&project));
+        let name = w(&list_name(&project));
         let mut r1 = line(y);
         DrawTextW(hdc, name.as_ptr(), -1, &mut r1, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
         y += gm.line_h;

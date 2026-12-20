@@ -274,6 +274,9 @@ mod tests {
             error: None,
             custom_name: None,
             category: None,
+            favorite: false,
+            trashed: false,
+            gone: 0,
         }
     }
 
