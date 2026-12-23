@@ -4,7 +4,7 @@
 
 # Notes by Falkoren
 
-This fork it's not for developpement, it's just to contribute a few small ideas and concepts to the excellent KZReleaseTracker.<br>
+This fork is not for developpement, it's just to contribute a few small ideas and concepts to the excellent KZReleaseTracker.<br>
 I am not really a programmer but rather a tester.<br>
 
 I could also potentially add a JSON file for importing the projects, if one day it's ready :)
