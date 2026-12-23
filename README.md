@@ -2,6 +2,15 @@
 
 <img src="assets/logo.png" alt="KZ Release Tracker" width="128" height="128">
 
+# Notes by Falkoren
+
+This fork it's not for developpement, it's just to contribute a few small ideas and concepts to the excellent KZReleaseTracker.<br>
+I am not really a programmer but rather a tester.<br>
+
+I could also potentially add a JSON file for importing the projects, if one day it's ready :)
+
+***
+
 # KZ Release Tracker
 
 **Follow the latest release of the projects you care about. One small portable `.exe`, no account, no token.**
